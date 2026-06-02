@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tagebuch</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:16px/1.6 monospace;padding:12px;max-width:680px;margin:0 auto;background:#fff;color:#000}
+#bar{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+#bar button,#bar select{font:inherit;padding:2px 6px;border:1px solid #000;background:#fff;cursor:pointer}
+#date-label{font-weight:bold}
+textarea{width:100%;border:1px solid #000;padding:6px;font:inherit;resize:vertical;background:#fff;color:#000;display:block}
+#entry{height:220px}
+#feedback{height:160px}
+label{display:block;margin:10px 0 2px}
+#status{font-size:13px;margin-top:6px;min-height:18px}
+#nav{display:flex;gap:6px;align-items:center}
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <button id="btn-auth">Googleでログイン</button>
+  <span id="user-info"></span>
+</div>
+
+<div id="nav">
+  <button id="prev">◀</button>
+  <span id="date-label"></span>
+  <button id="next">▶</button>
+  <button id="today">今日</button>
+  <select id="role">
+    <option value="student">生徒</option>
+    <option value="teacher">講師</option>
+  </select>
+  <button id="btn-save">保存</button>
+</div>
+
+<label>日記（生徒）</label>
+<textarea id="entry" placeholder="Heute war ich..."></textarea>
+
+<label>フィードバック（講師）</label>
+<textarea id="feedback" placeholder="Feedback der Lehrerin..."></textarea>
+
+<div id="status"></div>
+
+<script>
+// ── 設定 ─────────────────────────────────────────────
+// 1) Google Cloud Console でプロジェクトを作成し
+//    「OAuth 2.0 クライアントID（ウェブアプリ）」を取得して下記に貼る。
+//    承認済みJavaScriptオリジンにこのページのURLを追加すること。
+const CLIENT_ID = 'YOUR_CLIENT_ID_HERE.apps.googleusercontent.com';
+
+// 2) Google Drive に専用フォルダを作って、そのフォルダIDを貼る。
+//    （マイドライブ > フォルダを開く > URLの末尾の長い文字列）
+const FOLDER_ID = 'YOUR_FOLDER_ID_HERE';
+// ─────────────────────────────────────────────────────
+
+const SCOPES = 'https://www.googleapis.com/auth/drive.file';
+let token = null;
+let currentDate = toKey(new Date());
+
+function toKey(d){
+  return d.toISOString().slice(0,10); // YYYY-MM-DD
+}
+function parseKey(s){
+  const [y,m,d]=s.split('-').map(Number);
+  return new Date(y,m-1,d);
+}
+function offsetDate(k,n){
+  const d=parseKey(k);
+  d.setDate(d.getDate()+n);
+  return toKey(d);
+}
+
+// ── UI ───────────────────────────────────────────────
+const elDate=document.getElementById('date-label');
+const elEntry=document.getElementById('entry');
+const elFeedback=document.getElementById('feedback');
+const elStatus=document.getElementById('status');
+const elRole=document.getElementById('role');
+const elUser=document.getElementById('user-info');
+
+function setDate(k){
+  currentDate=k;
+  elDate.textContent=k;
+  document.getElementById('next').disabled=(k>=toKey(new Date()));
+  load();
+}
+setDate(currentDate);
+
+document.getElementById('prev').onclick=()=>setDate(offsetDate(currentDate,-1));
+document.getElementById('next').onclick=()=>{
+  const n=offsetDate(currentDate,1);
+  if(n<=toKey(new Date()))setDate(n);
+};
+document.getElementById('today').onclick=()=>setDate(toKey(new Date()));
+
+// ロールに応じて編集可否を制御
+elRole.onchange=applyRole;
+function applyRole(){
+  const t=elRole.value==='teacher';
+  elEntry.readOnly=t;
+  elFeedback.readOnly=!t;
+  elEntry.style.background=t?'#f4f4f4':'#fff';
+  elFeedback.style.background=t?'#fff':'#f4f4f4';
+}
+applyRole();
+
+// ── Google OAuth (implicit flow) ─────────────────────
+document.getElementById('btn-auth').onclick=()=>{
+  if(CLIENT_ID==='YOUR_CLIENT_ID_HERE.apps.googleusercontent.com'){
+    setStatus('⚠ CLIENT_IDをソースに設定してください');return;
+  }
+  const params=new URLSearchParams({
+    client_id:CLIENT_ID,
+    redirect_uri:location.href.split('?')[0].split('#')[0],
+    response_type:'token',
+    scope:SCOPES,
+    prompt:'select_account'
+  });
+  location.href='https://accounts.google.com/o/oauth2/v2/auth?'+params;
+};
+
+// リダイレクト後のトークン取得
+(function parseHash(){
+  const h=new URLSearchParams(location.hash.replace('#',''));
+  if(h.get('access_token')){
+    token=h.get('access_token');
+    history.replaceState(null,'',location.pathname);
+    fetchUserInfo();
+    load();
+  }
+})();
+
+async function fetchUserInfo(){
+  const r=await fetch('https://www.googleapis.com/oauth2/v3/userinfo',
+    {headers:{Authorization:'Bearer '+token}});
+  const d=await r.json();
+  elUser.textContent=d.email||'';
+  document.getElementById('btn-auth').textContent='ログアウト';
+  document.getElementById('btn-auth').onclick=()=>{token=null;elUser.textContent='';document.getElementById('btn-auth').textContent='Googleでログイン';document.getElementById('btn-auth').onclick=arguments.callee;};
+}
+
+// ── Drive API helpers ─────────────────────────────────
+function setStatus(s){elStatus.textContent=s;}
+
+async function findFile(name){
+  const q=`name='${name}' and '${FOLDER_ID}' in parents and trashed=false`;
+  const r=await fetch(
+    'https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields=files(id)',
+    {headers:{Authorization:'Bearer '+token}});
+  const d=await r.json();
+  return d.files&&d.files[0]?d.files[0].id:null;
+}
+
+async function load(){
+  elEntry.value='';elFeedback.value='';
+  if(!token){setStatus('');return;}
+  setStatus('読み込み中...');
+  try{
+    const id=await findFile(currentDate+'.json');
+    if(!id){setStatus('（この日のデータはありません）');return;}
+    const r=await fetch('https://www.googleapis.com/drive/v3/files/'+id+'?alt=media',
+      {headers:{Authorization:'Bearer '+token}});
+    const d=await r.json();
+    elEntry.value=d.entry||'';
+    elFeedback.value=d.feedback||'';
+    setStatus('読み込み完了');
+  }catch(e){setStatus('エラー: '+e.message);}
+}
+
+document.getElementById('btn-save').onclick=async()=>{
+  if(!token){setStatus('先にログインしてください');return;}
+  if(FOLDER_ID==='YOUR_FOLDER_ID_HERE'){setStatus('⚠ FOLDER_IDをソースに設定してください');return;}
+  setStatus('保存中...');
+  const data=JSON.stringify({entry:elEntry.value,feedback:elFeedback.value});
+  const fname=currentDate+'.json';
+  try{
+    const existId=await findFile(fname);
+    if(existId){
+      // 上書き
+      await fetch('https://www.googleapis.com/upload/drive/v3/files/'+existId+'?uploadType=media',{
+        method:'PATCH',
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:data});
+    }else{
+      // 新規
+      const meta=JSON.stringify({name:fname,parents:[FOLDER_ID]});
+      const form=new FormData();
+      form.append('metadata',new Blob([meta],{type:'application/json'}));
+      form.append('file',new Blob([data],{type:'application/json'}));
+      await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',{
+        method:'POST',headers:{Authorization:'Bearer '+token},body:form});
+    }
+    setStatus('保存完了 ✓ '+new Date().toLocaleTimeString('ja-JP'));
+  }catch(e){setStatus('エラー: '+e.message);}
+};
+</script>
+</body>
+</html>
